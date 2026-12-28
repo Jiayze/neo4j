@@ -65,6 +65,56 @@ import scala.jdk.CollectionConverters.SetHasAsScala
  */
 class SemanticIndexAcceptanceTest extends ExecutionEngineFunSuite with CypherScalaCheckDrivenPropertyChecks {
 
+  private val numericValueRows = List(
+    Map("kind" -> "float", "value" -> 1.0, "type" -> "FLOAT NOT NULL"),
+    Map("kind" -> "integer", "value" -> 1L, "type" -> "INTEGER NOT NULL")
+  )
+
+  for {
+    (entity, pattern, create, createIndex, operator) <- Seq(
+      (
+        "node",
+        "(e:Msg)",
+        "CREATE (:Msg {kind: 'float', id: 1.0}), (:Msg {kind: 'integer', id: 1})",
+        "CREATE RANGE INDEX FOR (e:Msg) ON (e.id)",
+        "NodeIndexSeek"
+      ),
+      (
+        "relationship",
+        "()-[e:Msg]->()",
+        "CREATE ()-[:Msg {kind: 'float', id: 1.0}]->(), ()-[:Msg {kind: 'integer', id: 1}]->()",
+        "CREATE RANGE INDEX FOR ()-[e:Msg]-() ON (e.id)",
+        "DirectedRelationshipIndexSeek"
+      )
+    )
+    predicate <- Seq("e.id = 1", "e.id = 1.0", "e.id IN [1]", "e.id >= 1 AND e.id <= 1")
+  } {
+    test(s"range index seek returns stored numeric values for $entity with $predicate") {
+      execute(create)
+      val projection = "RETURN e.kind AS kind, e.id AS value, valueType(e.id) AS type ORDER BY kind"
+      execute(s"MATCH $pattern WHERE $predicate $projection").toList should equal(numericValueRows)
+
+      execute(createIndex)
+      execute("CALL db.awaitIndexes()")
+      val result = execute(s"MATCH $pattern USING INDEX e:Msg(id) WHERE $predicate $projection")
+      result.executionPlanDescription().toString should include(operator)
+      result.toList should equal(numericValueRows)
+    }
+  }
+
+  test("composite range index exact seek returns stored numeric values") {
+    execute("CREATE (:Msg {kind: 'float', category: 'a', id: 1.0}), (:Msg {kind: 'integer', category: 'a', id: 1})")
+    execute("CREATE RANGE INDEX FOR (e:Msg) ON (e.category, e.id)")
+    execute("CALL db.awaitIndexes()")
+
+    val result = execute(
+      "MATCH (e:Msg) USING INDEX e:Msg(category, id) WHERE e.category = 'a' AND e.id = 1 " +
+        "RETURN e.kind AS kind, e.id AS value, valueType(e.id) AS type ORDER BY kind"
+    )
+    result.executionPlanDescription().toString should include("NodeIndexSeek")
+    result.toList should equal(numericValueRows)
+  }
+
   // we don't want scala check to shrink strings since it hides the actual error
   implicit val dontShrink: Shrink[String] = Shrink(s => Stream.empty)
 
