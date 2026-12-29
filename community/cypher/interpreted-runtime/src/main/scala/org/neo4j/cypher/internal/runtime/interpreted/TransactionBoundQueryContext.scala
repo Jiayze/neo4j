@@ -1069,6 +1069,9 @@ private[internal] class TransactionBoundReadQueryContext(
     throw new NoSuchElementException(s"No such ${indexType.toString.toLowerCase(Locale.ROOT)} index exists.")
   }
 
+  private def canUseExactPredicateValues(index: IndexReadSession, queries: Seq[PropertyIndexQuery]): Boolean =
+    !index.reference().getCapability.supportsReturningValues() && queries.forall(_.isInstanceOf[ExactPredicate])
+
   private def innerNodeIndexSeek(
     index: IndexReadSession,
     needsValues: Boolean,
@@ -1079,8 +1082,7 @@ private[internal] class TransactionBoundReadQueryContext(
 
     val nodeCursor: NodeValueIndexCursor = allocateAndTraceNodeValueIndexCursor()
     val actualValues =
-      if (needsValues && queries.forall(_.isInstanceOf[ExactPredicate])) {
-        // We don't need property values from the index for an exact seek
+      if (needsValues && canUseExactPredicateValues(index, queries)) {
         queries.map(_.asInstanceOf[ExactPredicate].value()).toArray
       } else {
         null
@@ -1111,11 +1113,9 @@ private[internal] class TransactionBoundReadQueryContext(
 
     val relCursor = allocateAndTraceRelationshipValueIndexCursor()
     val actualValues =
-      if (needsValues && queries.forall(_.isInstanceOf[ExactPredicate]))
-        // We don't need property values from the index for an exact seek
-        {
-          queries.map(_.asInstanceOf[ExactPredicate].value()).toArray
-        } else {
+      if (needsValues && canUseExactPredicateValues(index, queries)) {
+        queries.map(_.asInstanceOf[ExactPredicate].value()).toArray
+      } else {
         null
       }
     val needsValuesFromIndexSeek = actualValues == null && needsValues
