@@ -1074,8 +1074,8 @@ abstract class RelationshipIndexSeekTestBase[CONTEXT <: RuntimeContext](
       ("numbers", Values.longValue(1), Values.doubleValue(1.0), "INTEGER NOT NULL", "FLOAT NOT NULL"),
       (
         "numeric arrays",
-        Values.longArray(Array(1L)),
-        Values.doubleArray(Array(1.0)),
+        Values.longArray(Array(1L, 2L)),
+        Values.doubleArray(Array(1.0, 2.0)),
         "LIST<INTEGER NOT NULL> NOT NULL",
         "LIST<FLOAT NOT NULL> NOT NULL"
       )
@@ -1104,8 +1104,7 @@ abstract class RelationshipIndexSeekTestBase[CONTEXT <: RuntimeContext](
           .build()
 
         execute(logicalQuery, runtime) should beColumns("r", "prop", "type").withRows(
-          Seq(Array[Any](integerEntity, integer, integerType), Array[Any](floatingEntity, floating, floatingType)),
-          listInAnyOrder = true
+          Seq(Array[Any](integerEntity, integer, integerType), Array[Any](floatingEntity, floating, floatingType))
         )
       }
     }

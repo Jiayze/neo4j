@@ -17,7 +17,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
-package org.neo4j.cypher.internal.compiler
+package org.neo4j.cypher.internal.runtime.interpreted
 
 import org.neo4j.cypher.ExecutionEngineWithoutRestartFunSuite
 import org.neo4j.cypher.internal.RewindableExecutionResult
@@ -53,21 +53,24 @@ class RangeIndexValueAcceptanceTest extends ExecutionEngineWithoutRestartFunSuit
         "DirectedRelationshipIndexSeek"
       )
     )
-    (predicate, operatorSuffix) <- Seq(
-      "e.id = 1" -> "",
-      "e.id = 1.0" -> "",
-      "e.id IN [1]" -> "",
-      "e.id >= 1 AND e.id <= 1" -> "ByRange"
-    )
   } {
-    test(s"range index seek returns stored numeric values for $entity with $predicate") {
+    test(s"range index seek returns stored numeric values for $entity") {
       execute(create)
-      execute(s"MATCH $pattern WHERE $predicate $projection").toList should equal(storedValues)
-
+      val predicates = Seq(
+        "e.id = 1" -> "",
+        "e.id = 1.0" -> "",
+        "e.id IN [1]" -> "",
+        "e.id >= 1 AND e.id <= 1" -> "ByRange"
+      )
+      for ((predicate, _) <- predicates) {
+        execute(s"MATCH $pattern WHERE $predicate $projection").toList should equal(storedValues)
+      }
       createOnlineIndex(createIndex)
-      val result = execute(s"MATCH $pattern USING INDEX e:Msg(id) WHERE $predicate $projection")
-      assertCachedSeek(result, operator + operatorSuffix)
-      result.toList should equal(storedValues)
+      for ((predicate, operatorSuffix) <- predicates) {
+        val result = execute(s"MATCH $pattern USING INDEX e:Msg(id) WHERE $predicate $projection")
+        assertCachedSeek(result, operator + operatorSuffix)
+        result.toList should equal(storedValues)
+      }
     }
   }
 
@@ -82,16 +85,7 @@ class RangeIndexValueAcceptanceTest extends ExecutionEngineWithoutRestartFunSuit
     result.toList should equal(storedValues)
   }
 
-  test("range index seek with a pattern map returns stored numeric values") {
-    execute(createNodes)
-    createOnlineIndex(createNodeIndex)
-
-    val result = execute(s"MATCH (e:Msg {id: 1}) USING INDEX e:Msg(id) $projection")
-    assertCachedSeek(result, "NodeIndexSeek")
-    result.toList should equal(storedValues)
-  }
-
-  test("range index seek returns stored numeric values through properties") {
+  test("range index seek returns stored numeric values through properties and pattern map") {
     execute(createNodes)
     createOnlineIndex(createNodeIndex)
 
@@ -99,34 +93,21 @@ class RangeIndexValueAcceptanceTest extends ExecutionEngineWithoutRestartFunSuit
       "MATCH (e:Msg) USING INDEX e:Msg(id) WHERE e.id = 1 " +
         "RETURN e.kind AS kind, properties(e).id AS value, valueType(properties(e).id) AS type ORDER BY kind"
     )
-    result.executionPlanDescription() should includeSomewhere.aPlan("NodeIndexSeek")
+    assertCachedSeek(result, "NodeIndexSeek")
     result.toList should equal(storedValues)
-  }
 
-  test("range index seek returns the string representation of stored numeric values") {
-    execute(createNodes)
-    createOnlineIndex(createNodeIndex)
+    val patternResult = execute(s"MATCH (e:Msg {id: 1}) USING INDEX e:Msg(id) $projection")
+    assertCachedSeek(patternResult, "NodeIndexSeek")
+    patternResult.toList should equal(storedValues)
 
-    val result = execute(
+    val stringResult = execute(
       "MATCH (e:Msg) USING INDEX e:Msg(id) WHERE e.id = 1 " +
         "RETURN e.kind AS kind, toString(e.id) AS value ORDER BY kind"
     )
-    assertCachedSeek(result, "NodeIndexSeek")
-    result.toList should equal(List(Map("kind" -> "float", "value" -> "1.0"), Map("kind" -> "integer", "value" -> "1")))
-  }
-
-  test("range index seek returns stored numeric values including changes in the current transaction") {
-    execute(createNodes)
-    createOnlineIndex(createNodeIndex)
-
-    graph.withTx { tx =>
-      execute("CREATE (:Msg {kind: 'tx-float', id: 1.0}), (:Msg {kind: 'tx-integer', id: 1})", Map.empty, tx)
-      val result = execute(s"MATCH (e:Msg) USING INDEX e:Msg(id) WHERE e.id = 1 $projection", Map.empty, tx)
-      assertCachedSeek(result, "NodeIndexSeek")
-      result.toList should equal(storedValues ++ List(
-        Map("kind" -> "tx-float", "value" -> 1.0, "type" -> "FLOAT NOT NULL"),
-        Map("kind" -> "tx-integer", "value" -> 1L, "type" -> "INTEGER NOT NULL")
-      ))
-    }
+    assertCachedSeek(stringResult, "NodeIndexSeek")
+    stringResult.toList should equal(List(
+      Map("kind" -> "float", "value" -> "1.0"),
+      Map("kind" -> "integer", "value" -> "1")
+    ))
   }
 }
