@@ -1,0 +1,86 @@
+name: Neo4j 14134 A4 community QA
+on:
+  push:
+    branches: [qa/14134-a4-community-ci]
+    paths: [.github/workflows/qa-14134-a4.yml]
+permissions:
+  contents: read
+jobs:
+  community:
+    if: github.repository == 'Jiayze/neo4j' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      MAVEN_OPTS: -Xmx4g
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify source and runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 0b20ca6c1f8760c116a44efb6f857d8da3a6f8d7
+          test "$(git rev-parse HEAD~2)" = 36246a55470a43aec9556de9ce9ba38b5efc0a2c
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-14134-a4.yml
+          git log -3 --format='%H %T %s'
+          git diff --stat HEAD~2 HEAD^
+          test -d "$JAVA_HOME_21_X64"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          java -version
+          mvn -version
+          free -h
+          df -h "$GITHUB_WORKSPACE"
+          ulimit -n
+      - name: Scoped Spotless
+        run: mvn -B -ntp -pl community/cypher/interpreted-runtime,community/cypher/runtime-spec-suite,community/community-it/cypher-it spotless:check
+      - name: Native community reactor tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(ulimit -n)" -lt 40000 ]; then ulimit -n 40000; fi
+          mvn -B -ntp -pl community/cypher/runtime-spec-suite,community/community-it/cypher-it -am -Dtest=InterpretedNodeIndexSeekTest,InterpretedRelationshipIndexSeekTest,InterpretedMultiNodeIndexSeekTest,RangeIndexValueAcceptanceTest -Dsurefire.failIfNoSpecifiedTests=false -DforkCounts=1 -DsequentialTests package
+      - name: Confirm class and regression execution
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          root = Path('community')
+          runtime = root/'cypher/runtime-spec-suite/target/surefire-reports'
+          acceptance = root/'community-it/cypher-it/target/surefire-reports'
+          spec_pkg = 'org.neo4j.cypher.internal.runtime.spec.interpreted.'
+          accept_pkg = 'org.neo4j.cypher.internal.runtime.interpreted.'
+          cache_cases = ['range exact seek should cache the stored types of equal numbers', 'range exact seek should cache the stored types of equal numeric arrays']
+          specs = [(runtime,spec_pkg+'InterpretedNodeIndexSeekTest',cache_cases), (runtime,spec_pkg+'InterpretedRelationshipIndexSeekTest',cache_cases), (runtime,spec_pkg+'InterpretedMultiNodeIndexSeekTest',[]), (acceptance,accept_pkg+'RangeIndexValueAcceptanceTest',['range index seek returns stored numeric values for node','range index seek returns stored numeric values for relationship','composite range index exact seek returns stored numeric values','range index seek returns stored numeric values through properties and pattern map'])]
+          failed = False
+          for directory, fqcn, required in specs:
+              cases = []
+              suite_failures = 0
+              suites_found = 0
+              for report in directory.glob('TEST-*.xml'):
+                  doc = ET.parse(report).getroot()
+                  for suite in ([doc] if doc.tag == 'testsuite' else doc.findall('.//testsuite')):
+                      if suite.get('name') != fqcn:
+                          continue
+                      suites_found += 1
+                      suite_failures += int(suite.get('failures', '0')) + int(suite.get('errors', '0'))
+                      cases.extend(suite.findall('testcase'))
+              executed = [c for c in cases if c.find('skipped') is None]
+              unsuccessful = [c for c in executed if c.find('error') is not None or c.find('failure') is not None]
+              success = [c for c in executed if c.find('error') is None and c.find('failure') is None]
+              print(f'{fqcn}: suites={suites_found} total={len(cases)} executed={len(executed)} failures={len(unsuccessful)} skipped={len(cases)-len(executed)} suite_failures={suite_failures}')
+              names = [c.get('name','') for c in success]
+              for token in required:
+                  matched = [n for n in names if token in n]
+                  print(f'  {token}: {matched or "MISSING"}')
+                  failed |= not bool(matched)
+              failed |= not bool(suites_found) or not bool(executed) or bool(unsuccessful) or bool(suite_failures)
+          raise SystemExit(1 if failed else 0)
+          PY
